@@ -26,7 +26,7 @@ const FONT_EXTRABOLD_PATH := "res://assets/fonts/Kanit-ExtraBold.ttf"
 const FONT_BOLD_PATH := "res://assets/fonts/Kanit-Bold.ttf"
 const APP_ICON_PATH := "res://assets/logo/kombo_icon_rounded.png"
 const STUDIO_MARK_PATH := "res://assets/logo/soya_games_mark_light.png"
-const APP_VERSION_TEXT := "v1.0.0"
+const APP_VERSION_TEXT := "v1.0.1"
 
 var _font_extrabold: Font
 var _font_bold: Font
