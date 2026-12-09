@@ -1442,13 +1442,14 @@ func _on_move_resolved(result: Dictionary) -> void:
 		var orb_origins: Array[Vector2] = []
 		var centroid := Vector2.ZERO
 		var count := 0
+		var shards_per_cell := 4 if cleared_cells.size() <= 8 else (3 if cleared_cells.size() <= 16 else 2)
 		for cell_v in cleared_cells:
 			if cell_v is Vector2i:
 				var cell_pos := cell_v as Vector2i
 				var center_pf := _cell_center_in_playfield(cell_pos)
 				var color_id := int(cleared_colors.get(cell_pos, 1))
 				if color_id >= 0:
-					vfx_layer.spawn_cell_shatter(center_pf, color_id, cell_size, 5 if cleared_cells.size() <= 16 else 4)
+					vfx_layer.spawn_cell_shatter(center_pf, color_id, cell_size, shards_per_cell)
 				centroid += center_pf
 				count += 1
 				if count % maxi(1, int(cleared_cells.size() / 8)) == 0:
@@ -1474,7 +1475,7 @@ func _on_move_resolved(result: Dictionary) -> void:
 			_vibrate(clampi(22 + lines_cleared * 6, 22, 40))
 
 		# Bold Balatro score pop & flying orbs converging on top Hero Score!
-		var pop_size := clampi(32 + int(float(points_earned) / 700.0), 32, 46)
+		var pop_size := 32 if points_earned < 1400 else (36 if points_earned < 4000 else (40 if points_earned < 10000 else 44))
 		var pop_bg := Color("#E83B28") if fever_active else Color("#1464D8")
 		var pop_text := "+%s!" % HudView.format_comma_int(points_earned) if points_earned >= 1200 else "+%s" % HudView.format_comma_int(points_earned)
 		vfx_layer.spawn_floating_text(
@@ -1525,7 +1526,7 @@ func _on_move_resolved(result: Dictionary) -> void:
 		]
 		for k in range(corner_origins.size()):
 			var shatter_col := 1 if (k % 2 == 0) else (6 if ac_count >= 2 else 5)
-			vfx_layer.spawn_cell_shatter(corner_origins[k], shatter_col, cell_size * 1.15, 7)
+			vfx_layer.spawn_cell_shatter(corner_origins[k], shatter_col, cell_size * 1.15, 5)
 		var ac_title := "ALL CLEAR!" if ac_count <= 1 else ("ALL CLEAR ×%d!" % ac_count)
 		var ac_bg := Color("#B84A00") if ac_count <= 1 else (Color("#B81478") if ac_count == 2 else Color("#7A12C4"))
 		vfx_layer.spawn_floating_text(

@@ -103,6 +103,7 @@ var _gain_burst_value: int = 0
 var _gain_burst_timer: float = 0.0
 var _gain_burst_scale: float = 1.0
 var _gain_burst_tilt: float = 0.0
+var _warmup_frames: int = 2
 var _eq_slam_offset: float = 0.0
 
 # Flame shader controls
@@ -290,7 +291,13 @@ func _process(delta: float) -> void:
 		_chips_flame_intensity = _chips_flame_target
 	if absf(_mult_flame_intensity - _mult_flame_target) < 0.004:
 		_mult_flame_intensity = _mult_flame_target
-	if (
+	if _warmup_frames > 0:
+		_warmup_frames -= 1
+		_apply_flame_uniforms()
+		queue_redraw()
+		if _fg_layer != null:
+			_fg_layer.queue_redraw()
+	elif (
 		absf(_chips_flame_intensity - prev_c_flame) > 0.001
 		or absf(_mult_flame_intensity - prev_m_flame) > 0.001
 		or absf(_chips_scale - 1.0) > 0.002
@@ -920,15 +927,16 @@ func _update_flame_targets(combo_streak: int, fever_active: bool, total_mult: fl
 
 
 func _apply_flame_uniforms() -> void:
+	var warmup := _warmup_frames > 0
 	if _chips_flame_rect != null:
 		var c_active := _chips_flame_intensity > 0.002
-		_chips_flame_rect.visible = c_active
+		_chips_flame_rect.visible = c_active or warmup
 		if c_active:
 			_chips_flame_rect.scale = Vector2(_chips_scale, _chips_scale)
 			_chips_flame_rect.rotation = _chips_rot
 	if _mult_flame_rect != null:
 		var m_active := _mult_flame_intensity > 0.002
-		_mult_flame_rect.visible = m_active
+		_mult_flame_rect.visible = m_active or warmup
 		if m_active:
 			_mult_flame_rect.scale = Vector2(_mult_scale, _mult_scale)
 			_mult_flame_rect.rotation = _mult_rot
@@ -1304,6 +1312,14 @@ func _draw_fever_active_twin_pods(ci: CanvasItem, pulse: float) -> void:
 # ==============================================================================
 
 func _draw_foreground(ci: CanvasItem) -> void:
+	if _warmup_frames > 0 and _font_extrabold != null:
+		var sample := "0123456789,+×!."
+		var warm_col := Color(1.0, 1.0, 1.0, 0.004)
+		var warm_pos := Vector2(-600.0, -600.0)
+		for pair: Vector2i in [Vector2i(48, 8), Vector2i(38, 6), Vector2i(34, 5), Vector2i(24, 5), Vector2i(22, 5), Vector2i(20, 5)]:
+			ci.draw_string_outline(_font_extrabold, warm_pos, sample, HORIZONTAL_ALIGNMENT_LEFT, -1, pair.x, pair.y + 1, warm_col)
+			ci.draw_string_outline(_font_extrabold, warm_pos, sample, HORIZONTAL_ALIGNMENT_LEFT, -1, pair.x, pair.y, warm_col)
+			ci.draw_string(_font_extrabold, warm_pos, sample, HORIZONTAL_ALIGNMENT_LEFT, -1, pair.x, warm_col)
 	_draw_hero_total_score(ci)
 	if _mode_badge_kind != 0 and not _mode_badge_text.is_empty():
 		var pulse := 0.5 + 0.5 * sin(_time_sec * 8.5)
@@ -1382,16 +1398,18 @@ func _draw_hero_total_score(ci: CanvasItem) -> void:
 		var gain_text := "+%s" % format_comma_int(_gain_burst_value)
 		if _gain_burst_value >= 1500:
 			gain_text += "!"
+		var gain_fsize := 20 if _gain_burst_value < 2000 else (22 if _gain_burst_value < 8000 else 24)
+		var gain_w := _font_extrabold.get_string_size(gain_text, HORIZONTAL_ALIGNMENT_LEFT, -1, gain_fsize).x
 		var half_score_w := minf(measured_w, max_w) * 0.5 * _score_scale
+		var max_gain_center_x := maxf(332.0, HOME_BTN_RECT.position.x - 10.0 - gain_w * 0.5 * _gain_burst_scale)
 		var gain_pos := Vector2(
-			clampf(center.x + half_score_w + 48.0, 342.0, 412.0),
+			clampf(center.x + half_score_w + 42.0, 332.0, max_gain_center_x),
 			center.y - 4.0 - (1.0 - clampf(_gain_burst_timer, 0.0, 1.0)) * 10.0
 		)
 		var is_big_gain := _gain_burst_value >= 900 or _fever_active
 		var gain_fill := (Color("#FFE854") if is_big_gain else Color("#7CF6FF")).lerp(Color.WHITE, clampf((_gain_burst_scale - 1.0) * 1.8, 0.0, 0.75))
 		gain_fill.a = gain_alpha
 		var gain_out := Color("#3D1200", gain_alpha) if is_big_gain else Color("#052242", gain_alpha)
-		var gain_fsize := clampi(20 + int(float(_gain_burst_value) / 1400.0), 18, 26)
 		_draw_soft_glow(ci, gain_pos, Vector2(44.0, 18.0), Color(gain_fill.r, gain_fill.g, gain_fill.b, 0.34 * gain_alpha))
 		ci.draw_set_transform(gain_pos, _gain_burst_tilt, Vector2(_gain_burst_scale, _gain_burst_scale))
 		_draw_centered_outlined_text(ci, _font_extrabold, Vector2.ZERO, gain_text, gain_fsize, gain_fill, gain_out, 5, 2.0)

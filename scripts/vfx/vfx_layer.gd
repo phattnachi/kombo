@@ -14,10 +14,10 @@ signal score_orb_arrived(points_chunk: int)
 const MAX_SHAKE_PX: float = 14.0
 const TRAUMA_DECAY: float = 2.15
 const LIGHTNING_JITTER_INTERVAL: float = 0.04
-const MAX_SHARDS: int = 280
-const MAX_SPARKS: int = 340
-const MAX_FIRE_PLUMES: int = 80
-const MAX_FEVER_EMBERS: int = 36
+const MAX_SHARDS: int = 120
+const MAX_SPARKS: int = 160
+const MAX_FIRE_PLUMES: int = 48
+const MAX_FEVER_EMBERS: int = 28
 
 const POPUP_SAFE_X_MIN: float = 70.0
 const POPUP_SAFE_X_MAX: float = 470.0
@@ -50,6 +50,12 @@ var _fever_intensity: float = 0.0
 var _fever_ember_accum: float = 0.0
 var _mult_tilt_sign: float = -1.0
 var _was_active: bool = false
+var _warmup_frames: int = 2
+
+var _tri_active: bool = false
+var _tri_pts: PackedVector2Array = PackedVector2Array()
+var _tri_cols: PackedColorArray = PackedColorArray()
+var _tri_idxs: PackedInt32Array = PackedInt32Array()
 
 # First-move zero-reading visual drag hint (automatically dismissed on first drag).
 var _drag_hint_active: bool = false
@@ -120,7 +126,10 @@ func _process(delta: float) -> void:
 		_drag_hint_t = fmod(_drag_hint_t + dt, 1.90)
 
 	var active_now: bool = _has_visual_activity()
-	if active_now or _was_active:
+	if _warmup_frames > 0:
+		_warmup_frames -= 1
+		queue_redraw()
+	elif active_now or _was_active:
 		queue_redraw()
 	_was_active = active_now
 
@@ -162,7 +171,7 @@ func spawn_line_clear(
 			cell_size,
 			accent_color,
 			dir,
-			11
+			8
 		)
 		line_idx += 1
 
@@ -186,7 +195,7 @@ func spawn_line_clear(
 			cell_size,
 			accent_color,
 			dir,
-			11
+			8
 		)
 		line_idx += 1
 
@@ -815,9 +824,9 @@ func spawn_score_orbs(
 			score_orb_arrived.emit(total_points)
 		return
 
-	var orb_count: int = clampi(maxi(from_positions.size(), 6 + int(total_points / 550)), 7, 18)
+	var orb_count: int = clampi(maxi(from_positions.size(), 5 + int(total_points / 700)), 6, 12)
 	if is_jackpot:
-		orb_count = clampi(22 + jackpot_tier * 4, 24, 38)
+		orb_count = clampi(16 + jackpot_tier * 2, 16, 24)
 	var safe_points: int = maxi(0, total_points)
 	var base_chunk: int = safe_points / orb_count
 	var remainder: int = safe_points % orb_count
@@ -1180,35 +1189,78 @@ func _update_popups(dt: float) -> void:
 func _draw() -> void:
 	_ensure_textures()
 
-	if _fever_intensity > 0.004 or not _fever_embers.is_empty():
-		_draw_fever_aura()
+	# Warm up dynamic FreeType outlined glyphs once during boot/title so the first
+	# line-clear popup never stalls WebGL texture atlas uploads mid-gameplay.
+	if _warmup_frames > 0:
+		_draw_popup_font_warmup()
 
+	# Pass 1: FEVER edge gradient borders (untextured) before glows.
+	if _fever_intensity > 0.004:
+		_draw_fever_border_aura()
+
+	# Pass 2 (Batched _radial_glow_tex): FEVER embers, cell/blast/lightning halos,
+	# fire plumes, starburst outer glows, shard auras, and spark outer halos.
+	if not _fever_embers.is_empty():
+		_draw_fever_ember_glows()
 	if not _flashes.is_empty():
-		_draw_flashes()
-
-	if not _sweeps.is_empty():
-		_draw_sweeps()
-
+		_draw_flashes_glows()
 	if not _fire_plumes.is_empty():
 		_draw_fire_plumes()
+	if not _starbursts.is_empty():
+		_draw_starbursts_outer_glows()
+	if not _shards.is_empty():
+		_draw_shards_glows()
+	if not _sparks.is_empty():
+		_draw_sparks_outer_glows()
 
+	# Pass 3 (Batched shockwave ring textures): wide halos first, then core ridges.
 	if not _rings.is_empty():
 		_draw_rings()
 
+	# Pass 4 (Batched corridor beam textures & lightning FX).
+	if not _sweeps.is_empty():
+		_draw_sweeps_bands()
 	if not _lightnings.is_empty():
 		_draw_lightnings()
 
+	# Pass 5 (Single GPU triangle-array batch via RenderingServer): flash cores,
+	# sweep cores, starburst rays, all 3D shards + rim glints, spark stars/streamers,
+	# and orb trails merged into ONE WebGL draw call!
+	_tri_begin()
+	if not _flashes.is_empty():
+		_draw_flashes_cores()
+	if not _sweeps.is_empty():
+		_draw_sweeps_cores()
 	if not _starbursts.is_empty():
-		_draw_starbursts()
-
+		_draw_starbursts_rays()
 	if not _shards.is_empty():
-		_draw_shards()
-
+		_draw_shards_bodies()
 	if not _sparks.is_empty():
-		_draw_sparks()
-
+		_draw_sparks_bodies()
 	if not _score_orbs.is_empty():
-		_draw_score_orbs()
+		_draw_score_orbs_trails()
+	_tri_flush()
+	if not _sweeps.is_empty():
+		_draw_sweeps_ribbons_only()
+
+	# Pass 6 (Batched _radial_glow_tex front hotspots): sweep flares, starburst cores,
+	# spark hot cores, and score orb glows.
+	if not _sweeps.is_empty():
+		_draw_sweeps_head_glows()
+	if not _starbursts.is_empty():
+		_draw_starbursts_core_glows()
+	if not _sparks.is_empty():
+		_draw_sparks_core_glows()
+	if not _score_orbs.is_empty():
+		_draw_score_orbs_glows()
+
+	# Pass 7 (Single GPU triangle-array batch for front star accents).
+	_tri_begin()
+	if not _sweeps.is_empty():
+		_draw_sweeps_head_stars()
+	if not _score_orbs.is_empty():
+		_draw_score_orbs_stars()
+	_tri_flush()
 
 	if not _popups.is_empty():
 		_draw_popups()
@@ -1280,7 +1332,21 @@ func _draw_drag_hint() -> void:
 # DRAW SUB-PASSES
 # ==============================================================================
 
-func _draw_fever_aura() -> void:
+func _draw_popup_font_warmup() -> void:
+	var font: Font = _get_font()
+	if font == null:
+		return
+	var sample := "0123456789,+×!DOUBLETRIPLEMEGACOMBOFEVERALLCLEARSTAGE"
+	var warm_col := Color(1.0, 1.0, 1.0, 0.004)
+	var warm_pos := Vector2(-600.0, -600.0)
+	var sizes := [28, 32, 36, 40, 44]
+	for fs: int in sizes:
+		var out_px: int = clampi(int(round(float(fs) * 0.26)), 6, 12)
+		draw_string_outline(font, warm_pos, sample, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, out_px, warm_col)
+		draw_string(font, warm_pos, sample, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, warm_col)
+
+
+func _draw_fever_border_aura() -> void:
 	var vp: Vector2 = _get_canvas_size()
 	var w: float = vp.x
 	var h: float = vp.y
@@ -1316,8 +1382,10 @@ func _draw_fever_aura() -> void:
 
 		var rim_col: Color = Color("#FFCA3A").lerp(Color("#FF4D1F"), 0.5 + 0.5 * sin(_time * 6.4))
 		rim_col.a = 0.55 * strength
-		draw_rect(Rect2(Vector2(1.5, 1.5), vp - Vector2(3.0, 3.0)), rim_col, false, 3.0, true)
+		draw_rect(Rect2(Vector2(1.5, 1.5), vp - Vector2(3.0, 3.0)), rim_col, false, 3.0, false)
 
+
+func _draw_fever_ember_glows() -> void:
 	for e: Dictionary in _fever_embers:
 		var t: float = clampf((e["age"] as float) / (e["dur"] as float), 0.0, 1.0)
 		var env: float = sin(t * PI)
@@ -1332,7 +1400,7 @@ func _draw_fever_aura() -> void:
 		_draw_radial_glow(pt, rad * 1.6, Color(1.0, 0.96, 0.76, 0.96 * a))
 
 
-func _draw_flashes() -> void:
+func _draw_flashes_glows() -> void:
 	for f: Dictionary in _flashes:
 		var t: float = clampf((f["age"] as float) / (f["dur"] as float), 0.0, 1.0)
 		var pos: Vector2 = f["pos"] as Vector2
@@ -1342,33 +1410,23 @@ func _draw_flashes() -> void:
 		var kind: int = f["kind"] as int
 
 		if kind == 0:
-			# Crisp cell pop-flash with soft radial halo before 3D jewel cubes scatter.
 			var alpha: float = (1.0 - t) * (1.0 - t)
 			var sc: float = lerpf(0.88, 1.24, _ease_out_cubic(t))
 			var cur_sz: float = sz * sc
 			_draw_radial_glow(pos, cur_sz * 1.15, Color(glow_col.r, glow_col.g, glow_col.b, 0.56 * alpha))
-			var r: Rect2 = Rect2(pos - Vector2(cur_sz, cur_sz) * 0.48, Vector2(cur_sz, cur_sz) * 0.96)
-			draw_rect(r, Color(core_col.r, core_col.g, core_col.b, 0.84 * alpha), true)
 		elif kind == 1:
-			# Incandescent 3x3 bomb fireball: layered smooth radial blooms extending 2.4x+ cell_size
-			# to illuminate neighboring intact blocks — zero hard circle discs!
 			var ease_t: float = _ease_out_cubic(t)
 			var spill_alpha: float = pow(1.0 - t, 1.35)
 			var gold_alpha: float = pow(1.0 - t, 1.55)
 			var core_alpha: float = pow(1.0 - t, 1.85)
 			var spill_r: float = sz * lerpf(0.82, 1.36, ease_t)
 
-			# Wide fiery orange ambient light spill over surrounding intact blocks.
 			_draw_radial_glow(pos, spill_r * 1.18, Color(1.0, 0.38, 0.08, 0.56 * spill_alpha))
-			# Radiant molten amber-orange outer fireball.
 			_draw_radial_glow(pos, spill_r * 0.88, Color(1.0, 0.62, 0.12, 0.78 * gold_alpha))
-			# Blazing solar-gold inner plasma core.
 			_draw_radial_glow(pos, spill_r * 0.58, Color(1.0, 0.88, 0.34, 0.94 * gold_alpha))
-			# Incandescent white-hot center flash.
 			var hot_r: float = spill_r * lerpf(0.46, 0.16, t)
 			_draw_radial_glow(pos, hot_r, Color(core_col.r, core_col.g, core_col.b, 1.0 * core_alpha))
 		else:
-			# High-voltage lightning intersection radial bloom.
 			var ease_t: float = _ease_out_cubic(t)
 			var outer_a: float = pow(1.0 - t, 1.35)
 			var core_a: float = pow(1.0 - t, 1.70)
@@ -1380,7 +1438,58 @@ func _draw_flashes() -> void:
 			_draw_radial_glow(pos, bloom_r * 0.32, Color(core_col.r, core_col.g, core_col.b, 1.0 * core_a))
 
 
-func _draw_sweeps() -> void:
+func _draw_flashes_cores() -> void:
+	for f: Dictionary in _flashes:
+		if (f["kind"] as int) != 0:
+			continue
+		var t: float = clampf((f["age"] as float) / (f["dur"] as float), 0.0, 1.0)
+		var alpha: float = (1.0 - t) * (1.0 - t)
+		var sc: float = lerpf(0.88, 1.24, _ease_out_cubic(t))
+		var cur_sz: float = (f["size"] as float) * sc
+		var pos: Vector2 = f["pos"] as Vector2
+		var core_col: Color = f["core"] as Color
+		var r: Rect2 = Rect2(pos - Vector2(cur_sz, cur_sz) * 0.48, Vector2(cur_sz, cur_sz) * 0.96)
+		var c: Color = Color(core_col.r, core_col.g, core_col.b, 0.84 * alpha)
+		_tri_push_quad(r.position, Vector2(r.end.x, r.position.y), r.end, Vector2(r.position.x, r.end.y), c)
+
+
+func _draw_sweeps_bands() -> void:
+	# Group horizontal bands (_beam_band_v_tex) then vertical bands (_beam_band_h_tex) so each texture batches!
+	for pass_horiz: int in range(2):
+		var want_horiz: bool = (pass_horiz == 0)
+		for s: Dictionary in _sweeps:
+			if (s["delay"] as float) > 0.0 or (s["horiz"] as bool) != want_horiz:
+				continue
+			var t: float = clampf((s["age"] as float) / (s["dur"] as float), 0.0, 1.0)
+			var head_t: float = _ease_out_cubic(clampf(t / 0.46, 0.0, 1.0))
+			var tail_t: float = _ease_in_quad(clampf((t - 0.36) / 0.64, 0.0, 1.0))
+			var dir: float = s["dir"] as float
+			var span_a: float = s["a"] as float
+			var span_b: float = s["b"] as float
+			var start_p: float = lerpf(span_a, span_b, tail_t) if dir > 0.0 else lerpf(span_b, span_a, tail_t)
+			var end_p: float = lerpf(span_a, span_b, head_t) if dir > 0.0 else lerpf(span_b, span_a, head_t)
+			var lo: float = minf(start_p, end_p)
+			var hi: float = maxf(start_p, end_p)
+			if hi - lo <= 2.0:
+				continue
+			var axis_pos: float = s["axis"] as float
+			var cell_sz: float = s["cell_size"] as float
+			var accent: Color = s["col"] as Color
+			var fade: float = 1.0 - _ease_in_quad(clampf((t - 0.26) / 0.74, 0.0, 1.0))
+			var width_env: float = lerpf(1.05, 0.22, _ease_in_quad(t)) * (0.76 + 0.24 * sin(minf(t * 2.4, 1.0) * PI * 0.5))
+
+			_draw_feathered_corridor_band(
+				want_horiz, lo, hi, axis_pos, cell_sz * 1.65 * width_env,
+				Color(accent.r, accent.g, accent.b, 0.48 * fade)
+			)
+			var mid_base: Color = accent.lerp(Color.WHITE, 0.32)
+			_draw_feathered_corridor_band(
+				want_horiz, lo, hi, axis_pos, cell_sz * 0.82 * width_env,
+				Color(mid_base.r, mid_base.g, mid_base.b, 0.78 * fade)
+			)
+
+
+func _draw_sweeps_cores() -> void:
 	for s: Dictionary in _sweeps:
 		if (s["delay"] as float) > 0.0:
 			continue
@@ -1404,32 +1513,79 @@ func _draw_sweeps() -> void:
 
 		var fade: float = 1.0 - _ease_in_quad(clampf((t - 0.26) / 0.74, 0.0, 1.0))
 		var width_env: float = lerpf(1.05, 0.22, _ease_in_quad(t)) * (0.76 + 0.24 * sin(minf(t * 2.4, 1.0) * PI * 0.5))
-
-		# Smooth GPU feathered corridor light spill.
-		_draw_feathered_corridor_band(
-			is_horiz, lo, hi, axis_pos, cell_sz * 1.65 * width_env,
-			Color(accent.r, accent.g, accent.b, 0.48 * fade)
-		)
-		var mid_base: Color = accent.lerp(Color.WHITE, 0.32)
-		_draw_feathered_corridor_band(
-			is_horiz, lo, hi, axis_pos, cell_sz * 0.82 * width_env,
-			Color(mid_base.r, mid_base.g, mid_base.b, 0.78 * fade)
-		)
-
-		_draw_sweep_ribbons(is_horiz, lo, hi, axis_pos, cell_sz * 0.34 * width_env, accent, fade, s["phase"] as float)
 		_draw_tapered_beam_band(is_horiz, lo, hi, axis_pos, cell_sz * 0.24 * width_env, Color(1.0, 1.0, 1.0, 0.94 * fade))
 
-		if t < 0.62:
-			var flare_alpha: float = 1.0 - t / 0.62
-			var head_pt: Vector2 = Vector2(end_p, axis_pos) if is_horiz else Vector2(axis_pos, end_p)
-			_draw_radial_glow(head_pt, cell_sz * 0.95 * flare_alpha, Color(accent.r, accent.g, accent.b, 0.62 * flare_alpha))
-			_draw_radial_glow(head_pt, cell_sz * 0.42 * flare_alpha, Color(1.0, 1.0, 0.95, 0.96 * flare_alpha))
-			_draw_four_point_star(
-				head_pt,
-				cell_sz * 0.54 * flare_alpha,
-				cell_sz * 0.11 * flare_alpha,
-				Color(1.0, 1.0, 0.92, 0.92 * flare_alpha)
-			)
+
+func _draw_sweeps_ribbons_only() -> void:
+	for s: Dictionary in _sweeps:
+		if (s["delay"] as float) > 0.0:
+			continue
+		var t: float = clampf((s["age"] as float) / (s["dur"] as float), 0.0, 1.0)
+		var is_horiz: bool = s["horiz"] as bool
+		var span_a: float = s["a"] as float
+		var span_b: float = s["b"] as float
+		var axis_pos: float = s["axis"] as float
+		var cell_sz: float = s["cell_size"] as float
+		var accent: Color = s["col"] as Color
+		var dir: float = s["dir"] as float
+		var head_t: float = _ease_out_cubic(clampf(t / 0.46, 0.0, 1.0))
+		var tail_t: float = _ease_in_quad(clampf((t - 0.36) / 0.64, 0.0, 1.0))
+		var start_p: float = lerpf(span_a, span_b, tail_t) if dir > 0.0 else lerpf(span_b, span_a, tail_t)
+		var end_p: float = lerpf(span_a, span_b, head_t) if dir > 0.0 else lerpf(span_b, span_a, head_t)
+		var lo: float = minf(start_p, end_p)
+		var hi: float = maxf(start_p, end_p)
+		if hi - lo <= 2.0:
+			continue
+		var fade: float = 1.0 - _ease_in_quad(clampf((t - 0.26) / 0.74, 0.0, 1.0))
+		var width_env: float = lerpf(1.05, 0.22, _ease_in_quad(t)) * (0.76 + 0.24 * sin(minf(t * 2.4, 1.0) * PI * 0.5))
+		_draw_sweep_ribbons(is_horiz, lo, hi, axis_pos, cell_sz * 0.34 * width_env, accent, fade, s["phase"] as float)
+
+
+func _draw_sweeps_head_glows() -> void:
+	for s: Dictionary in _sweeps:
+		if (s["delay"] as float) > 0.0:
+			continue
+		var t: float = clampf((s["age"] as float) / (s["dur"] as float), 0.0, 1.0)
+		if t >= 0.62:
+			continue
+		var is_horiz: bool = s["horiz"] as bool
+		var span_a: float = s["a"] as float
+		var span_b: float = s["b"] as float
+		var axis_pos: float = s["axis"] as float
+		var cell_sz: float = s["cell_size"] as float
+		var accent: Color = s["col"] as Color
+		var dir: float = s["dir"] as float
+		var head_t: float = _ease_out_cubic(clampf(t / 0.46, 0.0, 1.0))
+		var end_p: float = lerpf(span_a, span_b, head_t) if dir > 0.0 else lerpf(span_b, span_a, head_t)
+		var flare_alpha: float = 1.0 - t / 0.62
+		var head_pt: Vector2 = Vector2(end_p, axis_pos) if is_horiz else Vector2(axis_pos, end_p)
+		_draw_radial_glow(head_pt, cell_sz * 0.95 * flare_alpha, Color(accent.r, accent.g, accent.b, 0.62 * flare_alpha))
+		_draw_radial_glow(head_pt, cell_sz * 0.42 * flare_alpha, Color(1.0, 1.0, 0.95, 0.96 * flare_alpha))
+
+
+func _draw_sweeps_head_stars() -> void:
+	for s: Dictionary in _sweeps:
+		if (s["delay"] as float) > 0.0:
+			continue
+		var t: float = clampf((s["age"] as float) / (s["dur"] as float), 0.0, 1.0)
+		if t >= 0.62:
+			continue
+		var is_horiz: bool = s["horiz"] as bool
+		var span_a: float = s["a"] as float
+		var span_b: float = s["b"] as float
+		var axis_pos: float = s["axis"] as float
+		var cell_sz: float = s["cell_size"] as float
+		var dir: float = s["dir"] as float
+		var head_t: float = _ease_out_cubic(clampf(t / 0.46, 0.0, 1.0))
+		var end_p: float = lerpf(span_a, span_b, head_t) if dir > 0.0 else lerpf(span_b, span_a, head_t)
+		var flare_alpha: float = 1.0 - t / 0.62
+		var head_pt: Vector2 = Vector2(end_p, axis_pos) if is_horiz else Vector2(axis_pos, end_p)
+		_draw_four_point_star(
+			head_pt,
+			cell_sz * 0.54 * flare_alpha,
+			cell_sz * 0.11 * flare_alpha,
+			Color(1.0, 1.0, 0.92, 0.92 * flare_alpha)
+		)
 
 
 func _draw_feathered_corridor_band(
@@ -1478,46 +1634,50 @@ func _draw_tapered_beam_band(
 	var m_hi: float = hi - cap
 
 	if is_horiz:
-		draw_polygon(
-			PackedVector2Array([
-				Vector2(lo, axis_pos - half_t * 0.35),
-				Vector2(m_lo, axis_pos - half_t),
-				Vector2(m_lo, axis_pos + half_t),
-				Vector2(lo, axis_pos + half_t * 0.35),
-			]),
-			PackedColorArray([c_clear, col, col, c_clear])
+		_tri_push_quad_cols(
+			Vector2(lo, axis_pos - half_t * 0.35),
+			Vector2(m_lo, axis_pos - half_t),
+			Vector2(m_lo, axis_pos + half_t),
+			Vector2(lo, axis_pos + half_t * 0.35),
+			c_clear, col, col, c_clear
 		)
 		if m_hi > m_lo:
-			draw_rect(Rect2(m_lo, axis_pos - half_t, m_hi - m_lo, thickness), col, true)
-		draw_polygon(
-			PackedVector2Array([
+			_tri_push_quad(
+				Vector2(m_lo, axis_pos - half_t),
 				Vector2(m_hi, axis_pos - half_t),
-				Vector2(hi, axis_pos - half_t * 0.35),
-				Vector2(hi, axis_pos + half_t * 0.35),
 				Vector2(m_hi, axis_pos + half_t),
-			]),
-			PackedColorArray([col, c_clear, c_clear, col])
+				Vector2(m_lo, axis_pos + half_t),
+				col
+			)
+		_tri_push_quad_cols(
+			Vector2(m_hi, axis_pos - half_t),
+			Vector2(hi, axis_pos - half_t * 0.35),
+			Vector2(hi, axis_pos + half_t * 0.35),
+			Vector2(m_hi, axis_pos + half_t),
+			col, c_clear, c_clear, col
 		)
 	else:
-		draw_polygon(
-			PackedVector2Array([
-				Vector2(axis_pos - half_t * 0.35, lo),
-				Vector2(axis_pos + half_t * 0.35, lo),
-				Vector2(axis_pos + half_t, m_lo),
-				Vector2(axis_pos - half_t, m_lo),
-			]),
-			PackedColorArray([c_clear, c_clear, col, col])
+		_tri_push_quad_cols(
+			Vector2(axis_pos - half_t * 0.35, lo),
+			Vector2(axis_pos + half_t * 0.35, lo),
+			Vector2(axis_pos + half_t, m_lo),
+			Vector2(axis_pos - half_t, m_lo),
+			c_clear, c_clear, col, col
 		)
 		if m_hi > m_lo:
-			draw_rect(Rect2(axis_pos - half_t, m_lo, thickness, m_hi - m_lo), col, true)
-		draw_polygon(
-			PackedVector2Array([
-				Vector2(axis_pos - half_t, m_hi),
+			_tri_push_quad(
+				Vector2(axis_pos - half_t, m_lo),
+				Vector2(axis_pos + half_t, m_lo),
 				Vector2(axis_pos + half_t, m_hi),
-				Vector2(axis_pos + half_t * 0.35, hi),
-				Vector2(axis_pos - half_t * 0.35, hi),
-			]),
-			PackedColorArray([col, col, c_clear, c_clear])
+				Vector2(axis_pos - half_t, m_hi),
+				col
+			)
+		_tri_push_quad_cols(
+			Vector2(axis_pos - half_t, m_hi),
+			Vector2(axis_pos + half_t, m_hi),
+			Vector2(axis_pos + half_t * 0.35, hi),
+			Vector2(axis_pos - half_t * 0.35, hi),
+			col, col, c_clear, c_clear
 		)
 
 
@@ -1554,44 +1714,50 @@ func _draw_sweep_ribbons(
 	var glow_a: Color = Color(tint_a.r, tint_a.g, tint_a.b, 0.34 * fade)
 	tint_a.a = 0.82 * fade
 	var tint_b: Color = Color(1.0, 1.0, 1.0, 0.72 * fade)
-	draw_polyline(ribbon_a, glow_a, 6.4, true)
-	draw_polyline(ribbon_a, tint_a, 2.8, true)
-	draw_polyline(ribbon_b, tint_b, 2.0, true)
+	draw_polyline(ribbon_a, glow_a, 6.4, false)
+	draw_polyline(ribbon_a, tint_a, 2.8, false)
+	draw_polyline(ribbon_b, tint_b, 2.0, false)
 
 
 func _draw_rings() -> void:
-	# Multi-layered blazing plasma shockwave rings rendered via GPU annular textures
-	# (thick luminous outer halo + incandescent core ridge — NEVER skinny wireframe circles!).
+	# Multi-layered blazing plasma shockwave rings batched by texture (wide halos then core ridges).
 	for ring: Dictionary in _rings:
 		if (ring["delay"] as float) > 0.0:
 			continue
 		var t: float = clampf((ring["age"] as float) / (ring["dur"] as float), 0.0, 1.0)
-		var eased: float = _ease_out_cubic(t)
 		var alpha: float = pow(1.0 - t, 1.25)
 		if alpha <= 0.01:
 			continue
-
+		var eased: float = _ease_out_cubic(t)
 		var pos: Vector2 = ring["pos"] as Vector2
 		var rad: float = lerpf(ring["r0"] as float, ring["r1"] as float, eased)
-		var col_core: Color = (ring["col_a"] as Color).lerp(ring["col_b"] as Color, t)
 		var col_halo: Color = (ring["halo"] as Color).lerp(ring["halo_b"] as Color, t)
 		var intensity: float = ring["intensity"] as float
-
-		# 1. Wide luminous plasma outer halo wave.
 		_draw_radial_ring(
 			pos,
 			rad * 1.03,
 			_radial_ring_wide_tex,
 			Color(col_halo.r, col_halo.g, col_halo.b, clampf(0.84 * intensity * alpha, 0.0, 1.0))
 		)
-		# 2. Intense blazing plasma core ridge (thickest early, tapers smoothly as it expands).
+
+	for ring: Dictionary in _rings:
+		if (ring["delay"] as float) > 0.0:
+			continue
+		var t: float = clampf((ring["age"] as float) / (ring["dur"] as float), 0.0, 1.0)
+		var alpha: float = pow(1.0 - t, 1.25)
+		if alpha <= 0.01:
+			continue
+		var eased: float = _ease_out_cubic(t)
+		var pos: Vector2 = ring["pos"] as Vector2
+		var rad: float = lerpf(ring["r0"] as float, ring["r1"] as float, eased)
+		var col_core: Color = (ring["col_a"] as Color).lerp(ring["col_b"] as Color, t)
+		var intensity: float = ring["intensity"] as float
 		_draw_radial_ring(
 			pos,
 			rad,
 			_radial_ring_core_tex,
 			Color(col_core.r, col_core.g, col_core.b, clampf(0.96 * intensity * alpha, 0.0, 1.0))
 		)
-		# 3. White-hot leading plasma crest during peak expansion.
 		if t < 0.76:
 			var crest_a: float = (1.0 - t / 0.76) * alpha * 0.78 * intensity
 			_draw_radial_ring(
@@ -1737,7 +1903,19 @@ func _draw_lightning_ribbons(
 	draw_polyline(rib_cyan, Color(0.84, 0.99, 1.0, 0.86 * alpha), 2.6, true)
 
 
-func _draw_starbursts() -> void:
+func _draw_starbursts_outer_glows() -> void:
+	for sb: Dictionary in _starbursts:
+		var t: float = clampf((sb["age"] as float) / (sb["dur"] as float), 0.0, 1.0)
+		var alpha: float = (1.0 - t) * (1.0 - t * 0.45)
+		if alpha <= 0.01:
+			continue
+		var pos: Vector2 = sb["pos"] as Vector2
+		var rad: float = lerpf(sb["r0"] as float, sb["r1"] as float, _ease_out_cubic(t))
+		var outer_col: Color = sb["outer_col"] as Color
+		_draw_radial_glow(pos, rad * 1.35, Color(outer_col.r, outer_col.g, outer_col.b, 0.52 * alpha))
+
+
+func _draw_starbursts_rays() -> void:
 	for sb: Dictionary in _starbursts:
 		var t: float = clampf((sb["age"] as float) / (sb["dur"] as float), 0.0, 1.0)
 		var alpha: float = (1.0 - t) * (1.0 - t * 0.45)
@@ -1750,12 +1928,20 @@ func _draw_starbursts() -> void:
 		var outer_col: Color = sb["outer_col"] as Color
 		var mid_col: Color = sb["mid_col"] as Color
 		var core_col: Color = sb["core_col"] as Color
-
-		# Smooth radial outer bloom + crisp convex diamond starburst rays.
-		_draw_radial_glow(pos, rad * 1.35, Color(outer_col.r, outer_col.g, outer_col.b, 0.52 * alpha))
 		_draw_n_point_star(pos, rad, rad * 0.18, pts_count, rot, Color(outer_col.r, outer_col.g, outer_col.b, 0.82 * alpha))
 		_draw_n_point_star(pos, rad * 0.76, rad * 0.15, pts_count, rot + PI / float(maxi(2, pts_count)), Color(mid_col.r, mid_col.g, mid_col.b, 0.92 * alpha))
 		_draw_four_point_star(pos, rad * 0.62, rad * 0.13, Color(core_col.r, core_col.g, core_col.b, alpha))
+
+
+func _draw_starbursts_core_glows() -> void:
+	for sb: Dictionary in _starbursts:
+		var t: float = clampf((sb["age"] as float) / (sb["dur"] as float), 0.0, 1.0)
+		var alpha: float = (1.0 - t) * (1.0 - t * 0.45)
+		if alpha <= 0.01:
+			continue
+		var pos: Vector2 = sb["pos"] as Vector2
+		var rad: float = lerpf(sb["r0"] as float, sb["r1"] as float, _ease_out_cubic(t))
+		var core_col: Color = sb["core_col"] as Color
 		_draw_radial_glow(pos, rad * 0.44, Color(core_col.r, core_col.g, core_col.b, 0.98 * alpha))
 
 
@@ -1779,7 +1965,28 @@ func _draw_fire_plumes() -> void:
 			_draw_radial_glow(pos, rad * 0.42, Color(1.0, 0.99, 0.84, 0.82 * core_fade))
 
 
-func _draw_shards() -> void:
+func _draw_shards_glows() -> void:
+	for sh: Dictionary in _shards:
+		var t: float = clampf((sh["age"] as float) / (sh["dur"] as float), 0.0, 1.0)
+		var alpha: float = 1.0 - _ease_in_quad(clampf((t - 0.42) / 0.58, 0.0, 1.0))
+		if alpha <= 0.01:
+			continue
+		var sc: float = lerpf(1.08, 0.62, t * t)
+		var rx: float = (sh["rad"] as float) * sc
+		var ry: float = rx * (sh["aspect"] as float)
+		if rx < 1.2 or ry < 1.2:
+			continue
+		var tier: int = sh["tier"] as int
+		var c_glow: Color = sh["glow"] as Color
+		_draw_radial_glow(
+			sh["pos"] as Vector2,
+			maxf(rx, ry) * (1.85 if tier == 2 else 1.55),
+			Color(c_glow.r, c_glow.g, c_glow.b, (0.30 if tier == 2 else 0.24) * alpha)
+		)
+
+
+func _draw_shards_bodies() -> void:
+	# Pure untextured polygon pass: ZERO texture switches, ZERO antialiased line breaks!
 	for sh: Dictionary in _shards:
 		var t: float = clampf((sh["age"] as float) / (sh["dur"] as float), 0.0, 1.0)
 		var alpha: float = 1.0 - _ease_in_quad(clampf((t - 0.42) / 0.58, 0.0, 1.0))
@@ -1814,32 +2021,21 @@ func _draw_shards() -> void:
 			var tail_len: float = clampf(speed * 0.044, rx * 1.45, 34.0)
 			var hw: float = maxf(1.5, rx * (0.64 if tier >= 1 else 0.48))
 			var tail_tip: Vector2 = pos - fwd * tail_len
-			draw_colored_polygon(
-				PackedVector2Array([
-					pos + perp * hw,
-					pos + fwd * (rx * 0.35),
-					pos - perp * hw,
-					tail_tip,
-				]),
+			_tri_push_quad(
+				pos + perp * hw,
+				pos + fwd * (rx * 0.35),
+				pos - perp * hw,
+				tail_tip,
 				Color(c_glow.r, c_glow.g, c_glow.b, 0.34 * alpha)
 			)
 			var hw_in: float = hw * 0.46
-			draw_colored_polygon(
-				PackedVector2Array([
-					pos + perp * hw_in,
-					pos + fwd * (rx * 0.20),
-					pos - perp * hw_in,
-					pos - fwd * (tail_len * 0.68),
-				]),
+			_tri_push_quad(
+				pos + perp * hw_in,
+				pos + fwd * (rx * 0.20),
+				pos - perp * hw_in,
+				pos - fwd * (tail_len * 0.68),
 				Color(c_top.r, c_top.g, c_top.b, 0.48 * alpha)
 			)
-
-		# 2. Soft GPU radial glow aura (zero hard circular bubble edges!).
-		_draw_radial_glow(
-			pos,
-			maxf(rx, ry) * (1.85 if tier == 2 else 1.55),
-			Color(c_glow.r, c_glow.g, c_glow.b, (0.30 if tier == 2 else 0.24) * alpha)
-		)
 
 		var cos_r: float = cos(rot)
 		var sin_r: float = sin(rot)
@@ -1867,10 +2063,7 @@ func _draw_shards() -> void:
 				if out_n.dot(ext) > 0.0:
 					var n_norm: Vector2 = out_n.normalized()
 					var side_col: Color = c_bottom if n_norm.y > 0.35 else (c_right if n_norm.x > 0.0 else c_deep)
-					draw_colored_polygon(
-						PackedVector2Array([p_a, p_b, p_b + ext, p_a + ext]),
-						Color(side_col.r, side_col.g, side_col.b, alpha)
-					)
+					_tri_push_quad(p_a, p_b, p_b + ext, p_a + ext, Color(side_col.r, side_col.g, side_col.b, alpha))
 
 			# Front beveled jewel face (4 outer bevels + luminous inner face).
 			var inner_k: float = 0.56
@@ -1879,18 +2072,18 @@ func _draw_shards() -> void:
 			var i2: Vector2 = pos + (c2 - pos) * inner_k
 			var i3: Vector2 = pos + (c3 - pos) * inner_k
 
-			draw_colored_polygon(PackedVector2Array([c0, c1, i1, i0]), Color(c_top.r, c_top.g, c_top.b, alpha))
-			draw_colored_polygon(PackedVector2Array([c0, i0, i3, c3]), Color(c_left.r, c_left.g, c_left.b, alpha))
-			draw_colored_polygon(PackedVector2Array([c1, c2, i2, i1]), Color(c_right.r, c_right.g, c_right.b, alpha))
-			draw_colored_polygon(PackedVector2Array([c3, i3, i2, c2]), Color(c_bottom.r, c_bottom.g, c_bottom.b, alpha))
+			_tri_push_quad(c0, c1, i1, i0, Color(c_top.r, c_top.g, c_top.b, alpha))
+			_tri_push_quad(c0, i0, i3, c3, Color(c_left.r, c_left.g, c_left.b, alpha))
+			_tri_push_quad(c1, c2, i2, i1, Color(c_right.r, c_right.g, c_right.b, alpha))
+			_tri_push_quad(c3, i3, i2, c2, Color(c_bottom.r, c_bottom.g, c_bottom.b, alpha))
 
 			var face_col: Color = c_face.lerp(c_top, 0.14)
-			draw_colored_polygon(PackedVector2Array([i0, i1, i2, i3]), Color(face_col.r, face_col.g, face_col.b, alpha))
+			_tri_push_quad(i0, i1, i2, i3, Color(face_col.r, face_col.g, face_col.b, alpha))
 
-			# Crisp specular top highlight rim & inner glint corner.
-			draw_line(c3, c0, Color(c_rim.r, c_rim.g, c_rim.b, 0.85 * alpha), 1.3, true)
-			draw_line(c0, c1, Color(1.0, 1.0, 1.0, 0.88 * alpha), 1.45, true)
-			draw_line(i0, i1, Color(1.0, 1.0, 1.0, 0.55 * alpha), 1.1, true)
+			# Crisp specular top highlight rim & inner glint edge as batched quads (zero line breaks!).
+			_tri_push_quad(c3, c0, c0.lerp(i0, 0.24), c3.lerp(i3, 0.24), Color(c_rim.r, c_rim.g, c_rim.b, 0.78 * alpha))
+			_tri_push_quad(c0, c1, c1.lerp(i1, 0.26), c0.lerp(i0, 0.26), Color(1.0, 1.0, 1.0, 0.82 * alpha))
+			_tri_push_quad(i0, i1, i1.lerp(pos, 0.20), i0.lerp(pos, 0.20), Color(1.0, 1.0, 1.0, 0.50 * alpha))
 		else:
 			# Crisp micro-glint crystal chip (0.11x..0.145x) for bright scale contrast.
 			var ux_s: Vector2 = Vector2(cos_r, sin_r) * rx
@@ -1899,14 +2092,13 @@ func _draw_shards() -> void:
 			var p_right: Vector2 = pos + ux_s
 			var p_bot: Vector2 = pos + uy_s
 			var p_left: Vector2 = pos - ux_s
-			draw_colored_polygon(PackedVector2Array([p_top, p_right, p_left]), Color(c_top.r, c_top.g, c_top.b, alpha))
-			draw_colored_polygon(PackedVector2Array([p_left, p_right, p_bot]), Color(c_face.r, c_face.g, c_face.b, alpha))
-			draw_line(p_left, p_top, Color(1.0, 1.0, 1.0, 0.92 * alpha), 1.2, true)
+			_tri_push_tri(p_top, p_right, p_left, Color(c_top.r, c_top.g, c_top.b, alpha))
+			_tri_push_tri(p_left, p_right, p_bot, Color(c_face.r, c_face.g, c_face.b, alpha))
 			if t < 0.55:
 				_draw_four_point_star(pos, rx * 1.15, rx * 0.24, Color(1.0, 1.0, 0.96, 0.78 * alpha))
 
 
-func _draw_sparks() -> void:
+func _draw_sparks_outer_glows() -> void:
 	for sp: Dictionary in _sparks:
 		if (sp["delay"] as float) > 0.0:
 			continue
@@ -1914,7 +2106,28 @@ func _draw_sparks() -> void:
 		var alpha: float = 1.0 - _ease_in_quad(t)
 		if alpha <= 0.01:
 			continue
+		var pos: Vector2 = sp["pos"] as Vector2
+		var sz: float = (sp["size"] as float) * lerpf(1.0, 0.36, t)
+		if sz < 0.8:
+			continue
+		var col: Color = sp["col"] as Color
+		var kind: int = sp["kind"] as int
+		if kind == 0:
+			var twinkle: float = 0.74 + 0.26 * sin(_time * 26.0 + pos.x * 0.1)
+			var r_star: float = sz * 1.60 * twinkle
+			_draw_radial_glow(pos, r_star * 1.45, Color(col.r, col.g, col.b, 0.44 * alpha))
+		else:
+			_draw_radial_glow(pos, sz * 3.1, Color(col.r, col.g, col.b, 0.42 * alpha))
 
+
+func _draw_sparks_bodies() -> void:
+	for sp: Dictionary in _sparks:
+		if (sp["delay"] as float) > 0.0:
+			continue
+		var t: float = clampf((sp["age"] as float) / (sp["dur"] as float), 0.0, 1.0)
+		var alpha: float = 1.0 - _ease_in_quad(t)
+		if alpha <= 0.01:
+			continue
 		var pos: Vector2 = sp["pos"] as Vector2
 		var vel: Vector2 = sp["vel"] as Vector2
 		var sz: float = (sp["size"] as float) * lerpf(1.0, 0.36, t)
@@ -1922,16 +2135,11 @@ func _draw_sparks() -> void:
 			continue
 		var col: Color = sp["col"] as Color
 		var kind: int = sp["kind"] as int
-
 		if kind == 0:
-			# Twinkling 4-point convex diamond sparkle mote with smooth radial glow.
 			var twinkle: float = 0.74 + 0.26 * sin(_time * 26.0 + pos.x * 0.1)
 			var r_star: float = sz * 1.60 * twinkle
-			_draw_radial_glow(pos, r_star * 1.45, Color(col.r, col.g, col.b, 0.44 * alpha))
 			_draw_four_point_star(pos, r_star, r_star * 0.26, Color(col.r, col.g, col.b, 0.94 * alpha))
-			_draw_radial_glow(pos, maxf(1.8, sz * 0.72), Color(1.0, 1.0, 0.95, alpha))
 		else:
-			# Velocity-stretched razor-tapered fiery golden or electric plasma streamer.
 			var tail_scale: float = sp["tail_scale"] as float
 			var speed: float = vel.length()
 			var fwd: Vector2 = (vel / speed) if speed > 0.5 else Vector2.UP
@@ -1940,53 +2148,98 @@ func _draw_sparks() -> void:
 			var head_tip: Vector2 = pos + fwd * (sz * 1.45)
 			var tail_tip: Vector2 = pos - fwd * tail_len
 			var tail_col: Color = sp["tail_col"] as Color
-
-			# Soft glowing energy bloom at streamer head.
-			_draw_radial_glow(pos, sz * 3.1, Color(col.r, col.g, col.b, 0.42 * alpha))
-
 			var hw_outer: float = sz * 1.05
-			draw_colored_polygon(
-				PackedVector2Array([
-					head_tip + fwd * (sz * 0.45),
-					pos + perp * hw_outer,
-					tail_tip,
-					pos - perp * hw_outer,
-				]),
+			_tri_push_quad(
+				head_tip + fwd * (sz * 0.45),
+				pos + perp * hw_outer,
+				tail_tip,
+				pos - perp * hw_outer,
 				Color(tail_col.r, tail_col.g, tail_col.b, 0.54 * alpha)
 			)
 			var hw_inner: float = sz * 0.58
-			draw_colored_polygon(
-				PackedVector2Array([
-					head_tip,
-					pos + perp * hw_inner,
-					pos - fwd * (tail_len * 0.78),
-					pos - perp * hw_inner,
-				]),
+			_tri_push_quad(
+				head_tip,
+				pos + perp * hw_inner,
+				pos - fwd * (tail_len * 0.78),
+				pos - perp * hw_inner,
 				Color(col.r, col.g, col.b, 0.96 * alpha)
 			)
+
+
+func _draw_sparks_core_glows() -> void:
+	for sp: Dictionary in _sparks:
+		if (sp["delay"] as float) > 0.0:
+			continue
+		var t: float = clampf((sp["age"] as float) / (sp["dur"] as float), 0.0, 1.0)
+		var alpha: float = 1.0 - _ease_in_quad(t)
+		if alpha <= 0.01:
+			continue
+		var pos: Vector2 = sp["pos"] as Vector2
+		var sz: float = (sp["size"] as float) * lerpf(1.0, 0.36, t)
+		if sz < 0.8:
+			continue
+		var kind: int = sp["kind"] as int
+		if kind == 0:
+			_draw_radial_glow(pos, maxf(1.8, sz * 0.72), Color(1.0, 1.0, 0.95, alpha))
+		else:
 			_draw_radial_glow(pos, maxf(2.0, sz * 1.18), Color(1.0, 0.99, 0.92, alpha))
 
 
-func _draw_score_orbs() -> void:
+func _draw_score_orbs_trails() -> void:
+	for orb: Dictionary in _score_orbs:
+		if (orb["delay"] as float) > 0.0:
+			continue
+		var col: Color = orb["col"] as Color
+		var trail: PackedVector2Array = orb["trail"] as PackedVector2Array
+		var trail_len: int = trail.size()
+		if trail_len < 2:
+			continue
+		var last_idx: float = float(trail_len - 1)
+		for k: int in range(1, trail_len):
+			var p_prev: Vector2 = trail[k - 1]
+			var p_curr: Vector2 = trail[k]
+			var seg: Vector2 = p_curr - p_prev
+			var seg_len: float = seg.length()
+			if seg_len < 0.25:
+				continue
+			var perp: Vector2 = Vector2(-seg.y, seg.x) / seg_len
+			var f0: float = float(k - 1) / last_idx
+			var f1: float = float(k) / last_idx
+			var hw0: float = lerpf(1.0, 6.4, f0)
+			var hw1: float = lerpf(1.0, 6.4, f1)
+			_tri_push_quad(
+				p_prev - perp * hw0,
+				p_prev + perp * hw0,
+				p_curr + perp * hw1,
+				p_curr - perp * hw1,
+				Color(col.r, col.g, col.b, 0.38 * f1)
+			)
+			var ch0: float = lerpf(0.45, 2.7, f0)
+			var ch1: float = lerpf(0.45, 2.7, f1)
+			_tri_push_quad(
+				p_prev - perp * ch0,
+				p_prev + perp * ch0,
+				p_curr + perp * ch1,
+				p_curr - perp * ch1,
+				Color(1.0, 0.98, 0.86, 0.80 * f1)
+			)
+
+
+func _draw_score_orbs_glows() -> void:
 	for orb: Dictionary in _score_orbs:
 		if (orb["delay"] as float) > 0.0:
 			continue
 		var pos: Vector2 = orb["pos"] as Vector2
 		var col: Color = orb["col"] as Color
-		var trail: PackedVector2Array = orb["trail"] as PackedVector2Array
-
-		var trail_len: int = trail.size()
-		if trail_len >= 2:
-			for k: int in range(1, trail_len):
-				var frac: float = float(k) / float(trail_len - 1)
-				var w_halo: float = lerpf(2.0, 13.0, frac)
-				var w_core: float = lerpf(0.9, 5.6, frac)
-				draw_line(trail[k - 1], trail[k], Color(col.r, col.g, col.b, 0.38 * frac), w_halo, true)
-				draw_line(trail[k - 1], trail[k], Color(1.0, 0.98, 0.86, 0.80 * frac), w_core, true)
-
 		_draw_radial_glow(pos, 22.0, Color(col.r, col.g, col.b, 0.58))
 		_draw_radial_glow(pos, 11.0, Color(1.0, 0.98, 0.84, 0.96))
-		_draw_four_point_star(pos, 12.0, 2.6, Color(1.0, 0.99, 0.88, 0.92))
+
+
+func _draw_score_orbs_stars() -> void:
+	for orb: Dictionary in _score_orbs:
+		if (orb["delay"] as float) > 0.0:
+			continue
+		_draw_four_point_star(orb["pos"] as Vector2, 12.0, 2.6, Color(1.0, 0.99, 0.88, 0.92))
 
 
 func _draw_popups() -> void:
@@ -2616,32 +2869,92 @@ func _push_spark(spark: Dictionary) -> void:
 	_sparks.append(spark)
 
 
+func _tri_begin() -> void:
+	_tri_pts.clear()
+	_tri_cols.clear()
+	_tri_idxs.clear()
+	_tri_active = true
+
+
+func _tri_push_quad(p0: Vector2, p1: Vector2, p2: Vector2, p3: Vector2, col: Color) -> void:
+	var b: int = _tri_pts.size()
+	_tri_pts.append(p0)
+	_tri_pts.append(p1)
+	_tri_pts.append(p2)
+	_tri_pts.append(p3)
+	_tri_cols.append(col)
+	_tri_cols.append(col)
+	_tri_cols.append(col)
+	_tri_cols.append(col)
+	_tri_idxs.append(b)
+	_tri_idxs.append(b + 1)
+	_tri_idxs.append(b + 2)
+	_tri_idxs.append(b)
+	_tri_idxs.append(b + 2)
+	_tri_idxs.append(b + 3)
+
+
+func _tri_push_quad_cols(p0: Vector2, p1: Vector2, p2: Vector2, p3: Vector2, c0: Color, c1: Color, c2: Color, c3: Color) -> void:
+	var b: int = _tri_pts.size()
+	_tri_pts.append(p0)
+	_tri_pts.append(p1)
+	_tri_pts.append(p2)
+	_tri_pts.append(p3)
+	_tri_cols.append(c0)
+	_tri_cols.append(c1)
+	_tri_cols.append(c2)
+	_tri_cols.append(c3)
+	_tri_idxs.append(b)
+	_tri_idxs.append(b + 1)
+	_tri_idxs.append(b + 2)
+	_tri_idxs.append(b)
+	_tri_idxs.append(b + 2)
+	_tri_idxs.append(b + 3)
+
+
+func _tri_push_tri(p0: Vector2, p1: Vector2, p2: Vector2, col: Color) -> void:
+	var b: int = _tri_pts.size()
+	_tri_pts.append(p0)
+	_tri_pts.append(p1)
+	_tri_pts.append(p2)
+	_tri_cols.append(col)
+	_tri_cols.append(col)
+	_tri_cols.append(col)
+	_tri_idxs.append(b)
+	_tri_idxs.append(b + 1)
+	_tri_idxs.append(b + 2)
+
+
+func _tri_flush() -> void:
+	_tri_active = false
+	if _tri_idxs.is_empty():
+		return
+	RenderingServer.canvas_item_add_triangle_array(get_canvas_item(), _tri_idxs, _tri_pts, _tri_cols)
+	_tri_pts.clear()
+	_tri_cols.clear()
+	_tri_idxs.clear()
+
+
 ## Triangulation-proof 4-point star built from two strictly convex 4-vertex
 ## diamonds (horizontal + vertical). Zero concave triangulation errors, 3x faster.
 func _draw_four_point_star(center: Vector2, outer_r: float, inner_r: float, col: Color) -> void:
 	if outer_r < 1.5 or col.a <= 0.005:
 		return
 	var r_in: float = clampf(inner_r, 0.6, outer_r * 0.48)
-	# Horizontal convex diamond.
-	draw_colored_polygon(
-		PackedVector2Array([
-			center + Vector2(-outer_r, 0.0),
-			center + Vector2(0.0, -r_in),
-			center + Vector2(outer_r, 0.0),
-			center + Vector2(0.0, r_in),
-		]),
-		col
-	)
-	# Vertical convex diamond.
-	draw_colored_polygon(
-		PackedVector2Array([
-			center + Vector2(0.0, -outer_r),
-			center + Vector2(r_in, 0.0),
-			center + Vector2(0.0, outer_r),
-			center + Vector2(-r_in, 0.0),
-		]),
-		col
-	)
+	var hp0 := center + Vector2(-outer_r, 0.0)
+	var hp1 := center + Vector2(0.0, -r_in)
+	var hp2 := center + Vector2(outer_r, 0.0)
+	var hp3 := center + Vector2(0.0, r_in)
+	var vp0 := center + Vector2(0.0, -outer_r)
+	var vp1 := center + Vector2(r_in, 0.0)
+	var vp2 := center + Vector2(0.0, outer_r)
+	var vp3 := center + Vector2(-r_in, 0.0)
+	if _tri_active:
+		_tri_push_quad(hp0, hp1, hp2, hp3, col)
+		_tri_push_quad(vp0, vp1, vp2, vp3, col)
+	else:
+		draw_colored_polygon(PackedVector2Array([hp0, hp1, hp2, hp3]), col)
+		draw_colored_polygon(PackedVector2Array([vp0, vp1, vp2, vp3]), col)
 
 
 ## Triangulation-proof N-point starburst built from strictly convex 4-vertex
@@ -2664,30 +2977,28 @@ func _draw_n_point_star(
 			var ang: float = rot + float(i) * step
 			var dir: Vector2 = Vector2(cos(ang), sin(ang))
 			var perp: Vector2 = Vector2(-dir.y, dir.x)
-			draw_colored_polygon(
-				PackedVector2Array([
-					center + dir * outer_r,
-					center + perp * r_in,
-					center - dir * outer_r,
-					center - perp * r_in,
-				]),
-				col
-			)
+			var q0 := center + dir * outer_r
+			var q1 := center + perp * r_in
+			var q2 := center - dir * outer_r
+			var q3 := center - perp * r_in
+			if _tri_active:
+				_tri_push_quad(q0, q1, q2, q3, col)
+			else:
+				draw_colored_polygon(PackedVector2Array([q0, q1, q2, q3]), col)
 	else:
 		var step_odd: float = TAU / float(points)
 		for i: int in range(points):
 			var ang: float = rot + float(i) * step_odd
 			var dir: Vector2 = Vector2(cos(ang), sin(ang))
 			var perp: Vector2 = Vector2(-dir.y, dir.x)
-			draw_colored_polygon(
-				PackedVector2Array([
-					center,
-					center + perp * r_in,
-					center + dir * outer_r,
-					center - perp * r_in,
-				]),
-				col
-			)
+			var q0 := center
+			var q1 := center + perp * r_in
+			var q2 := center + dir * outer_r
+			var q3 := center - perp * r_in
+			if _tri_active:
+				_tri_push_quad(q0, q1, q2, q3, col)
+			else:
+				draw_colored_polygon(PackedVector2Array([q0, q1, q2, q3]), col)
 
 
 func _build_chamfered_pill_points(r: Rect2, chamfer: float) -> PackedVector2Array:
@@ -2719,7 +3030,7 @@ func _draw_chamfered_pill_outline(r: Rect2, col: Color, chamfer: float, width: f
 		return
 	var pts: PackedVector2Array = _build_chamfered_pill_points(r, chamfer)
 	pts.append(pts[0])
-	draw_polyline(pts, col, width, true)
+	draw_polyline(pts, col, width, false)
 
 
 static func _swap_pop(arr: Array[Dictionary], idx: int) -> void:
