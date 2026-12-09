@@ -369,18 +369,18 @@ func _draw() -> void:
 		var half := Vector2(EMBLEM_SIZE, EMBLEM_SIZE) * 0.5 * emblem_scale
 		draw_texture_rect(_emblem_tex, Rect2(emblem_center - half, half * 2.0), false, Color.WHITE)
 
-	# 4. Bold 3D-stroked KOMBO! Arcade Title Wordmark + Crisp Tagline.
-	var title_center := Vector2(cx, cy - 26.0)
-	_draw_soft_glow(title_center, Vector2(205.0, 52.0), Color(1.0, 0.68, 0.16, 0.24 + 0.08 * pulse))
+	# 4. Bold 3D-stroked KOMBO: Block Fever Arcade Title Wordmark + Crisp Tagline.
+	var title_center := Vector2(cx, cy - 22.0)
+	_draw_soft_glow(title_center, Vector2(245.0, 48.0), Color(1.0, 0.68, 0.16, 0.24 + 0.08 * pulse))
 
 	# Thick 3D deep midnight extrusion underneath.
-	_draw_centered_outlined_text(self, _font_extrabold, title_center + Vector2(0.0, 6.0), "KOMBO!", 70, Color("#0A1130"), Color("#070B20"), 14)
-	_draw_centered_outlined_text(self, _font_extrabold, title_center, "KOMBO!", 70, Color("#FFE266"), Color("#121A42"), 12)
+	_draw_centered_outlined_text(self, _font_extrabold, title_center + Vector2(0.0, 5.0), "KOMBO: Block Fever", 44, Color("#0A1130"), Color("#070B20"), 11)
+	_draw_centered_outlined_text(self, _font_extrabold, title_center, "KOMBO: Block Fever", 44, Color("#FFE266"), Color("#121A42"), 9)
 	# Crisp subtle upper-highlight tint overlay for arcade gloss.
-	_draw_centered_outlined_text(self, _font_extrabold, title_center + Vector2(0.0, -2.0), "KOMBO!", 70, Color(1.0, 0.98, 0.84, 0.45), Color(0, 0, 0, 0), 0)
+	_draw_centered_outlined_text(self, _font_extrabold, title_center + Vector2(0.0, -1.5), "KOMBO: Block Fever", 44, Color(1.0, 0.98, 0.84, 0.45), Color(0, 0, 0, 0), 0)
 
 	# Sleek cyan-silver subtitle pill text.
-	_draw_centered_outlined_text(self, _font_bold, Vector2(cx, cy + 22.0), "8×8 COMBO & FEVER PUZZLE", 14, Color("#8CE6FF"), Color("#08102E"), 4)
+	_draw_centered_outlined_text(self, _font_bold, Vector2(cx, cy + 20.0), "8×8 COMBO & FEVER PUZZLE", 14, Color("#8CE6FF"), Color("#08102E"), 4)
 
 	# 5. Best Score Golden Crown Badge (cleanly centered above PLAY button).
 	var badge_rect := Rect2(cx - 112.0, cy + 48.0, 224.0, 44.0)
